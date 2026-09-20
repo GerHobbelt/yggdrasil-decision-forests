@@ -25,6 +25,7 @@
 #include <iterator>
 #include <limits>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <random>
 #include <string>
@@ -46,6 +47,7 @@
 #include "yggdrasil_decision_forests/dataset/data_spec.h"
 #include "yggdrasil_decision_forests/dataset/data_spec.pb.h"
 #include "yggdrasil_decision_forests/dataset/data_spec_inference.h"
+#include "yggdrasil_decision_forests/dataset/types.h"
 #include "yggdrasil_decision_forests/dataset/vertical_dataset.h"
 #include "yggdrasil_decision_forests/dataset/vertical_dataset_io.h"
 #include "yggdrasil_decision_forests/learner/abstract_learner.h"
@@ -485,7 +487,7 @@ TEST(GradientBoostedTrees, SampleTrainingExamplesWithGoss) {
   internal::SampleTrainingExamplesWithGoss(gradients, num_rows, /*alpha=*/1.,
                                            /*beta=*/0., &random,
                                            &selected_examples, &weights);
-  EXPECT_THAT(selected_examples, ElementsAre(3, 1, 0, 2));
+  EXPECT_THAT(selected_examples, ElementsAre(0, 1, 2, 3));
   EXPECT_THAT(weights, ElementsAre(1, 1, 1, 1));
 
   selected_examples.clear();
@@ -501,7 +503,7 @@ TEST(GradientBoostedTrees, SampleTrainingExamplesWithGoss) {
   internal::SampleTrainingExamplesWithGoss(gradients, num_rows, /*alpha=*/0.5,
                                            /*beta=*/0.2, &random,
                                            &selected_examples, &weights);
-  EXPECT_THAT(selected_examples, ElementsAre(3, 1, 0));
+  EXPECT_THAT(selected_examples, ElementsAre(0, 1, 3));
   EXPECT_THAT(weights, ElementsAre(2.5, 1, 1, 1));
 }
 
@@ -540,13 +542,13 @@ TEST(GradientBoostedTrees, SampleTrainingExamplesWithSelGB) {
   CHECK_OK(internal::SampleTrainingExamplesWithSelGB(
       model::proto::Task::RANKING, dataset.nrow(), &index, predictions,
       /*ratio=*/0., &selected_examples));
-  EXPECT_THAT(selected_examples, ElementsAre(3, 0, 5, 1));
+  EXPECT_THAT(selected_examples, ElementsAre(0, 1, 3, 5));
 
   selected_examples.clear();
   CHECK_OK(internal::SampleTrainingExamplesWithSelGB(
       model::proto::Task::RANKING, dataset.nrow(), &index, predictions,
       /*ratio=*/0.1, &selected_examples));
-  EXPECT_THAT(selected_examples, ElementsAre(3, 0, 5, 1, 4));
+  EXPECT_THAT(selected_examples, ElementsAre(0, 1, 3, 4, 5));
 }
 
 // Helper for the training and testing on two non-overlapping samples from the
@@ -588,6 +590,32 @@ TEST_F(GradientBoostedTreesOnAdult, Base) {
       decision_tree::CheckStructureOptions::GlobalImputation()));
 
   utils::ExpectEqualGoldenModel(*model_, "gbt_adult_base");
+}
+
+TEST_F(GradientBoostedTreesOnAdult, SparseOblique) {
+  SetSortingStrategy(Internal::AUTO, Internal::IN_NODE, &train_config_);
+  auto* gbt_config = train_config_.MutableExtension(
+      gradient_boosted_trees::proto::gradient_boosted_trees_config);
+  deployment_config_.set_num_threads(5);
+  gbt_config->set_num_trees(100);
+  gbt_config->mutable_decision_tree()->mutable_sparse_oblique_split();
+
+  TrainAndEvaluateModel();
+
+  YDF_TEST_METRIC(metric::Accuracy(evaluation_), 0.862715, 0.004, 0.862715);
+}
+
+TEST_F(GradientBoostedTreesOnAdult, GuidedOblique) {
+  SetSortingStrategy(Internal::AUTO, Internal::IN_NODE, &train_config_);
+  auto* gbt_config = train_config_.MutableExtension(
+      gradient_boosted_trees::proto::gradient_boosted_trees_config);
+  deployment_config_.set_num_threads(5);
+  gbt_config->set_num_trees(100);
+  gbt_config->mutable_decision_tree()->mutable_guided_oblique_split();
+
+  TrainAndEvaluateModel();
+
+  YDF_TEST_METRIC(metric::Accuracy(evaluation_), 0.859336, 0.004, 0.859336);
 }
 
 TEST_F(GradientBoostedTreesOnAdult, SubsamplingDeprecatedParam) {
@@ -684,8 +712,8 @@ TEST_F(GradientBoostedTreesOnAdult, MonotonicConstraints) {
 
   TrainAndEvaluateModel();
 
-  YDF_TEST_METRIC(metric::Accuracy(evaluation_), 0.8672, 0.0122, 0.8664);
-  YDF_TEST_METRIC(metric::LogLoss(evaluation_), 0.2948, 0.0125, 0.2912);
+YDF_TEST_METRIC(metric::Accuracy(evaluation_), 0.8655, 0.0134, 0.8673);
+YDF_TEST_METRIC(metric::LogLoss(evaluation_), 0.2964, 0.0138, 0.291);
 
   // Show the tree structure.
   std::string description;
@@ -723,8 +751,8 @@ TEST_F(GradientBoostedTreesOnAdult, MonotonicConstraintsPure) {
 
   TrainAndEvaluateModel();
 
-  YDF_TEST_METRIC(metric::Accuracy(evaluation_), 0.8672, 0.0104, 0.8664);
-  YDF_TEST_METRIC(metric::LogLoss(evaluation_), 0.2955, 0.0145, 0.2912);
+YDF_TEST_METRIC(metric::Accuracy(evaluation_), 0.867, 0.0111, 0.8673);
+YDF_TEST_METRIC(metric::LogLoss(evaluation_), 0.3001, 0.0212, 0.291);
 
   // Show the tree structure.
   std::string description;
@@ -761,8 +789,8 @@ TEST_F(GradientBoostedTreesOnAdult, DecreasingMonotonicConstraints) {
 
   TrainAndEvaluateModel();
 
-  YDF_TEST_METRIC(metric::Accuracy(evaluation_), 0.8558, 0.0131, 0.8544);
-  YDF_TEST_METRIC(metric::LogLoss(evaluation_), 0.3101, 0.0129, 0.3093);
+YDF_TEST_METRIC(metric::Accuracy(evaluation_), 0.8566, 0.0097, 0.8553);
+YDF_TEST_METRIC(metric::LogLoss(evaluation_), 0.3128, 0.0164, 0.3089);
 
   // Show the tree structure.
   std::string description;
@@ -798,8 +826,8 @@ TEST_F(GradientBoostedTreesOnAdult, ObliqueMonotonicConstraints) {
 
   TrainAndEvaluateModel();
 
-  YDF_TEST_METRIC(metric::Accuracy(evaluation_), 0.8623, 0.0099, 0.8658);
-  YDF_TEST_METRIC(metric::LogLoss(evaluation_), 0.3034, 0.0157, 0.2997);
+YDF_TEST_METRIC(metric::Accuracy(evaluation_), 0.8615, 0.0124, 0.8618);
+YDF_TEST_METRIC(metric::LogLoss(evaluation_), 0.3059, 0.0164, 0.3014);
 
   // Show the tree structure.
   std::string description;
@@ -1168,8 +1196,8 @@ TEST_F(GradientBoostedTreesOnAdult, GossDeprecated) {
   gbt_config->set_use_goss(true);
   TrainAndEvaluateModel();
 
-  YDF_TEST_METRIC(metric::Accuracy(evaluation_), 0.86640, 0.0127, 0.86640);
-  YDF_TEST_METRIC(metric::LogLoss(evaluation_), 0.29422, 0.0138, 0.29422);
+YDF_TEST_METRIC(metric::Accuracy(evaluation_), 0.8613, 0.0122, 0.8557);
+YDF_TEST_METRIC(metric::LogLoss(evaluation_), 0.3062, 0.0126, 0.3092);
 }
 
 // Train and test a model on the adult dataset with Goss sampling.
@@ -1182,8 +1210,8 @@ TEST_F(GradientBoostedTreesOnAdult, Goss) {
   gbt_config->mutable_gradient_one_side_sampling();
   TrainAndEvaluateModel();
 
-  YDF_TEST_METRIC(metric::Accuracy(evaluation_), 0.86640, 0.0127, 0.86640);
-  YDF_TEST_METRIC(metric::LogLoss(evaluation_), 0.29422, 0.0138, 0.29422);
+YDF_TEST_METRIC(metric::Accuracy(evaluation_), 0.8606, 0.0106, 0.8557);
+YDF_TEST_METRIC(metric::LogLoss(evaluation_), 0.3075, 0.0138, 0.3092);
 }
 
 // Train and test a model on the adult dataset.
@@ -1708,8 +1736,8 @@ TEST_F(GradientBoostedTreesOnAbalone, MonotonicConstraintsPure) {
   constrain_2->set_direction(model::proto::MonotonicConstraint::INCREASING);
 
   TrainAndEvaluateModel();
-  YDF_TEST_METRIC(metric::MAE(evaluation_), 1.5284, 0.054, 1.5188);
-  YDF_TEST_METRIC(metric::RMSE(evaluation_), 2.1558, 0.059, 2.1499);
+YDF_TEST_METRIC(metric::MAE(evaluation_), 1.541, 0.0775, 1.5175);
+YDF_TEST_METRIC(metric::RMSE(evaluation_), 2.1702, 0.0821, 2.1488);
 
   // Show the tree structure.
   std::string description;

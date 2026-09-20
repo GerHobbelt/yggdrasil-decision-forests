@@ -311,22 +311,16 @@ struct InternalTrainConfig {
   CreateSetLeafValueFunctor set_leaf_value_functor = SetLabelDistribution;
 
   // If true, the split score relies on a hessian: ~gradient^2/hessian (+
-  // regularization). This is only possible for regression. Require
-  // hessian_leaf=true.
+  // regularization). This is only possible for regression.
   //
   // If false, the split score is a classical decision tree score. e.g.,
   // reduction of variance in the case of regression.
   bool hessian_score = false;
 
-  // If true, the leaf relies on the hessian. This is only possible for
-  // regression.
-  bool hessian_leaf = false;
-
-  // Index of the hessian column in the dataset. Only used if hessian_leaf=true.
+  // Index of the hessian column in the dataset.
   int hessian_col_idx = -1;
 
-  // Index of the gradient column in the dataset.  Only used if
-  // hessian_leaf=true.
+  // Index of the gradient column in the dataset.
   int gradient_col_idx = -1;
 
   // Regularization terms for hessian_score=true.
@@ -1060,6 +1054,15 @@ void SplitHonestExamples(
     utils::RandomEngine* random_engine,
     std::vector<UnsignedExampleIdx>& leaf_examples,
     std::vector<UnsignedExampleIdx>& working_selected_examples);
+
+// Evaluates the score of a condition Attribute >= threshold, where threshold
+// is given.
+absl::StatusOr<SplitStats> EvaluateGreaterThanSplitOnLabelRegression(
+    UnsignedExampleIdx num_examples, absl::Span<const float> attributes,
+    const std::vector<float>& labels, const std::vector<float>& weights,
+    const utils::NormalDistributionDouble& label_distribution,
+    UnsignedExampleIdx min_num_obs, float threshold,
+    SplitterPerThreadCache* cache);
 
 }  // namespace yggdrasil_decision_forests::model::decision_tree
 
