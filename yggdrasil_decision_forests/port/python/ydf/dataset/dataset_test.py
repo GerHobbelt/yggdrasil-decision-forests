@@ -15,6 +15,7 @@
 import enum
 import os
 from typing import Optional
+
 import unittest
 
 from absl.testing import absltest
@@ -1694,10 +1695,12 @@ feature.0_of_3,feature.1_of_3,feature.2_of_3
             ),
         ),
     )
+    warning = dataset_lib.validate_dataspec(bad_dataspec, [0])[0]
     self.assertStartsWith(
-        dataset_lib.validate_dataspec(bad_dataspec, [0])[0],
+        warning,
         "Column 'f' is detected as CATEGORICAL",
     )
+    self.assertNotIn("b'", warning)
 
     # Bad column not selected
     self.assertEmpty(dataset_lib.validate_dataspec(bad_dataspec, []))
@@ -1918,6 +1921,117 @@ feature.0_of_3,feature.1_of_3,feature.2_of_3
         ),
     )
     test_utils.assertProto2Equal(self, ds.data_spec(), expected_data_spec)
+
+  def test_integerized_categorical_missing_most_frequent(self):
+    data = {"f1": np.array([-1, -1, -1, 2], dtype=np.int32)}
+    ds = dataset_lib.create_vertical_dataset(
+        data,
+        columns=[
+            Column("f1", Semantic.CATEGORICAL, is_already_integerized=True)
+        ],
+    )
+    expected_data_spec = ds_pb.DataSpecification(
+        created_num_rows=4,
+        columns=(
+            ds_pb.Column(
+                name="f1",
+                type=ds_pb.ColumnType.CATEGORICAL,
+                dtype=ds_pb.DType.DTYPE_INT32,
+                count_nas=3,
+                categorical=ds_pb.CategoricalSpec(
+                    most_frequent_value=2,
+                    is_already_integerized=True,
+                    number_of_unique_values=3,
+                    min_value_count=1,
+                ),
+            ),
+        ),
+    )
+    test_utils.assertProto2Equal(self, ds.data_spec(), expected_data_spec)
+
+  def test_integerized_categorical_all_missing(self):
+    data = {"f1": np.array([-1, -1, -1], dtype=np.int32)}
+    ds = dataset_lib.create_vertical_dataset(
+        data,
+        columns=[
+            Column("f1", Semantic.CATEGORICAL, is_already_integerized=True)
+        ],
+    )
+    expected_data_spec = ds_pb.DataSpecification(
+        created_num_rows=3,
+        columns=(
+            ds_pb.Column(
+                name="f1",
+                type=ds_pb.ColumnType.CATEGORICAL,
+                dtype=ds_pb.DType.DTYPE_INT32,
+                count_nas=3,
+                categorical=ds_pb.CategoricalSpec(
+                    most_frequent_value=0,
+                    is_already_integerized=True,
+                    number_of_unique_values=1,
+                    min_value_count=1,
+                ),
+            ),
+        ),
+    )
+    test_utils.assertProto2Equal(self, ds.data_spec(), expected_data_spec)
+
+  def test_integerized_categorical_empty_data(self):
+    data = {"f1": np.array([], dtype=np.int32)}
+    ds = dataset_lib.create_vertical_dataset(
+        data,
+        columns=[
+            Column("f1", Semantic.CATEGORICAL, is_already_integerized=True)
+        ],
+    )
+    expected_data_spec = ds_pb.DataSpecification(
+        created_num_rows=0,
+        columns=(
+            ds_pb.Column(
+                name="f1",
+                type=ds_pb.ColumnType.CATEGORICAL,
+                dtype=ds_pb.DType.DTYPE_INT32,
+                count_nas=0,
+                categorical=ds_pb.CategoricalSpec(
+                    most_frequent_value=0,
+                    is_already_integerized=True,
+                    number_of_unique_values=1,
+                    min_value_count=1,
+                ),
+            ),
+        ),
+    )
+    test_utils.assertProto2Equal(self, ds.data_spec(), expected_data_spec)
+
+  def test_integerized_categorical_missing_column_from_data_spec(self):
+    data_spec = ds_pb.DataSpecification(
+        created_num_rows=3,
+        columns=(
+            ds_pb.Column(
+                name="f1",
+                type=ds_pb.ColumnType.NUMERICAL,
+                dtype=ds_pb.DType.DTYPE_INT32,
+            ),
+            ds_pb.Column(
+                name="f2",
+                type=ds_pb.ColumnType.CATEGORICAL,
+                dtype=ds_pb.DType.DTYPE_INT32,
+                categorical=ds_pb.CategoricalSpec(
+                    most_frequent_value=1,
+                    is_already_integerized=True,
+                    number_of_unique_values=3,
+                    min_value_count=1,
+                ),
+            ),
+        ),
+    )
+    df = pd.DataFrame({"f1": [1, 2, 3]})
+    ds = dataset_lib.create_vertical_dataset(
+        df, data_spec=data_spec, required_columns=["f1"]
+    )
+    test_utils.assertProto2Equal(self, ds.data_spec(), data_spec)
+    self.assertEqual(ds._dataset.DebugString(), "f1,f2\n1,NA\n2,NA\n3,NA\n")
+
 
 
 class CategoricalSetTest(absltest.TestCase):
@@ -3277,6 +3391,61 @@ class DataspecInferenceFromGeneratorTest(parameterized.TestCase):
             max_num_scanned_rows_to_compute_statistics=100_000,
         ),
     )
+
+  def test_infer_dataspec_scan_all_rows_with_minus_one(self):
+    # Dataset spanning multiple batches (batch size in infer_dataspec is 1000).
+    num_rows = 2500
+    ds = {
+        "num": np.arange(num_rows, dtype=np.float32),
+        "cat": np.array(["a", "b"] * (num_rows // 2)),
+    }
+    ds_generator = dataset_io_lib.build_batched_example_generator(ds)
+    dataspec = dataset_lib.infer_dataspec(
+        ds_generator,
+        dataspec_lib.DataSpecInferenceArgs(
+            columns=None,
+            include_all_columns=True,
+            max_vocab_count=20,
+            min_vocab_frequency=1,
+            discretize_numerical_columns=False,
+            num_discretized_numerical_bins=10,
+            max_num_scanned_rows_to_infer_semantic=-1,
+            max_num_scanned_rows_to_compute_statistics=-1,
+        ),
+    )
+    self.assertEqual(dataspec.created_num_rows, num_rows)
+    self.assertLen(dataspec.columns, 2)
+    col_dict = {col.name: col for col in dataspec.columns}
+    self.assertIn("num", col_dict)
+    self.assertIn("cat", col_dict)
+
+    num_col = col_dict["num"]
+    self.assertEqual(num_col.type, ds_pb.ColumnType.NUMERICAL)
+    self.assertEqual(num_col.numerical.min_value, 0.0)
+    self.assertEqual(num_col.numerical.max_value, num_rows - 1)
+    self.assertAlmostEqual(num_col.numerical.mean, (num_rows - 1) / 2.0)
+
+    cat_col = col_dict["cat"]
+    self.assertEqual(cat_col.type, ds_pb.ColumnType.CATEGORICAL)
+    self.assertEqual(cat_col.categorical.items["a"].count, num_rows // 2)
+    self.assertEqual(cat_col.categorical.items["b"].count, num_rows // 2)
+
+    # Verify that positive threshold limits rows scanned across batches.
+    ds_generator_limited = dataset_io_lib.build_batched_example_generator(ds)
+    dataspec_limited = dataset_lib.infer_dataspec(
+        ds_generator_limited,
+        dataspec_lib.DataSpecInferenceArgs(
+            columns=None,
+            include_all_columns=True,
+            max_vocab_count=20,
+            min_vocab_frequency=1,
+            discretize_numerical_columns=False,
+            num_discretized_numerical_bins=10,
+            max_num_scanned_rows_to_infer_semantic=-1,
+            max_num_scanned_rows_to_compute_statistics=1500,
+        ),
+    )
+    self.assertEqual(dataspec_limited.created_num_rows, 2000)
 
 
 class ReservoirSamplingTest(parameterized.TestCase):

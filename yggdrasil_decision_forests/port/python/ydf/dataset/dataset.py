@@ -33,7 +33,6 @@ from ydf.dataset.io import generator as generator_lib
 from ydf.utils import log
 from ydf.utils import paths
 
-
 InputDataset = Union[dataset_io_types.IODataset, "VerticalDataset"]
 
 # Maximum number of categories for "already integerized" categories.
@@ -482,34 +481,44 @@ class VerticalDataset:
           " only supported for numpy arrays"
       )
 
-    min_val = np.min(column_data)
-    max_val = np.max(column_data)
-    if min_val < -1:
-      raise ValueError(
-          f"Column {column.name!r} is marked as already integerized, but"
-          " contains values smaller than -1, which is not allowed.  Consider"
-          " deactivating `is_already_integerized`."
-      )
-    if max_val > _MAX_INTEGERIZED_CATEGORIES:
-      raise ValueError(
-          f"Column {column.name!r} is marked as already integerized, but"
-          f" the maximum value ({max_val}) exceeds the maximum"
-          f" allowed number of categories ({_MAX_INTEGERIZED_CATEGORIES})."
-          " Too many integerized categories can lead to poor models."
-          " Automatic pruning of categories is only active for"
-          " non-integerized columns. Consider deactivating"
-          " `is_already_integerized`, or reducing the number of unique"
-          " values."
-      )
-    if min_val == -1:
-      counts = np.bincount(column_data + 1)
-      num_missing = counts[0]
-      most_frequent_value = np.argmax(counts) - 1
-    else:
-      # No missing values
-      counts = np.bincount(column_data)
+    if len(column_data) == 0:
+      max_val = 0
       num_missing = 0
-      most_frequent_value = np.argmax(counts)
+      most_frequent_value = 0
+    else:
+      min_val = np.min(column_data)
+      max_val = np.max(column_data)
+      if min_val < -1:
+        raise ValueError(
+            f"Column {column.name!r} is marked as already integerized, but"
+            " contains values smaller than -1, which is not allowed.  Consider"
+            " deactivating `is_already_integerized`."
+        )
+      if max_val > _MAX_INTEGERIZED_CATEGORIES:
+        raise ValueError(
+            f"Column {column.name!r} is marked as already integerized, but"
+            f" the maximum value ({max_val}) exceeds the maximum"
+            f" allowed number of categories ({_MAX_INTEGERIZED_CATEGORIES})."
+            " Too many integerized categories can lead to poor models."
+            " Automatic pruning of categories is only active for"
+            " non-integerized columns. Consider deactivating"
+            " `is_already_integerized`, or reducing the number of unique"
+            " values."
+        )
+      if min_val == -1:
+        counts = np.bincount(column_data + 1)
+        num_missing = int(counts[0])
+        if len(counts) > 1:
+          most_frequent_value = int(np.argmax(counts[1:]))
+        else:
+          most_frequent_value = 0
+      else:
+        # No missing values
+        counts = np.bincount(column_data)
+        num_missing = 0
+        most_frequent_value = int(np.argmax(counts))
+
+      max_val = max(0, int(max_val))
 
     self._dataset.PopulateColumnCategoricalIntegerizedNPInt32(
         column.name,
@@ -667,7 +676,7 @@ class VerticalDataset:
     ):
       raise ValueError(
           "Each value of a numerical vector sequence should be numerical"
-          f" numpy array with two dimension. Got {column_data!r}"
+          f" numpy array with two dimensions. Got {column_data!r}"
       )
     ydf_dtype = dataspec_lib.np_dtype_to_ydf_dtype(column_data[0].dtype)
     self._dataset.PopulateColumnNumericalVectorSequence(
@@ -926,7 +935,7 @@ def _create_missing_feature_error_message(
     column_spec: data_spec_pb2.Column,
     shapes_of_given_columns: Dict[str, int],
 ) -> str:
-  """Builds an error message explaining why a feature/column is be missing."""
+  """Builds an error message explaining why a feature/column is missing."""
 
   if column_spec.is_unstacked:
     # The missing feature is multi-dimensional.
@@ -941,7 +950,7 @@ def _create_missing_feature_error_message(
     expected_shape = feature_components[2]
 
     if feature_components[0] in shapes_of_given_columns:
-      # There is a miss-match of shape.
+      # There is a mismatch of shape.
       provided_shape = shapes_of_given_columns[feature_components[0]]
       return (
           "Unexpected shape for multi-dimensional column"
@@ -968,7 +977,7 @@ def _create_missing_feature_error_message(
       # The name of the missing (single-dimensional) feature is equal to the
       # base name of a multi-dimensional feature.
       return (
-          f"Column {column_spec.name!r} is expected to single-dimensional but"
+          f"Column {column_spec.name!r} is expected to be single-dimensional but"
           f" it is multi-dimensional with shape {provided_shape}."
       )
 
@@ -1043,7 +1052,7 @@ def create_vertical_dataset_from_dict_of_values(
           != data_spec_pb2.Tokenizer.NO_SPLITTING
       ):
         log.warning(
-            f"The dataspec for columns {column_spec.name} specifies a"
+            f"The dataspec for column {column_spec.name} specifies a"
             " tokenizer, but it is ignored when reading in-memory datasets."
         )
       else:
@@ -1102,10 +1111,10 @@ def create_vertical_dataset_from_dict_of_values(
       discretize_numerical = (
           inference_args is None
       ) or inference_args.discretize_numerical_columns
-      infered_semantic = infer_semantic(
+      inferred_semantic = infer_semantic(
           column.name, column_data, discretize_numerical
       )
-      effective_column.semantic = infered_semantic
+      effective_column.semantic = inferred_semantic
       columns_to_check.append(column_idx)
 
     dataset._add_column(  # pylint: disable=protected-access
@@ -1138,8 +1147,8 @@ def validate_dataspec(
 ) -> List[str]:
   """Validates a dataspec.
 
-  Can raise an error or return a warning (as list of strings). If return None,
-  the dataspec is correctly.
+  Can raise an error or return warnings (as a list of strings). If the returned
+  list is empty, the dataspec is correct.
 
   Args:
     data_spec: A dataspec to check.
@@ -1169,7 +1178,12 @@ def validate_dataspec(
           examples_of_value.append(k)
 
     if count_look_numerical >= 0.8 * count_total:
-      examples_for_warning = b", ".join(examples_of_value)
+      examples_for_warning = ", ".join(
+          k.decode("utf-8", errors="replace")
+          if isinstance(k, bytes)
+          else str(k)
+          for k in examples_of_value
+      )
       warnings.append(
           f"Column {column.name!r} is detected as CATEGORICAL but its values"
           f" look like numbers (e.g., {examples_for_warning}). Should"
@@ -1180,7 +1194,7 @@ def validate_dataspec(
 
 
 def look_numerical(v: Union[str, bytes]) -> bool:
-  """Tests if a string look like a numerical value."""
+  """Tests if a string looks like a numerical value."""
   try:
     float(v)
     return True
@@ -1201,7 +1215,7 @@ def infer_semantic(
         f"Cannot infer automatically the semantic of column {name!r} since no"
         " data for this column was provided. Make sure this column exists in"
         " the dataset, or exclude the column from the list of required"
-        " columns. If the dataset should contain missing values for the all"
+        " columns. If the dataset should contain missing values for all"
         " examples of this column, specify the semantic of the column manually"
         f" using the `features` argument e.g. `features=[({name!r},"
         " ydf.Semantic.NUMERICAL)]` if the feature is numerical."
@@ -1396,7 +1410,8 @@ def infer_dataspec(
 
     num_examples += generator_lib.get_num_examples(batch)
     if (
-        num_examples
+        data_spec_args.max_num_scanned_rows_to_compute_statistics > 0
+        and num_examples
         >= data_spec_args.max_num_scanned_rows_to_compute_statistics
     ):
       break
