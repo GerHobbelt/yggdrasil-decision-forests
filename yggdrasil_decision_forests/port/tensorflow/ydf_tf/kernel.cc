@@ -72,14 +72,12 @@
 #include "tensorflow/core/framework/op_kernel.h"
 #include "tensorflow/core/framework/resource_mgr.h"
 #include "yggdrasil_decision_forests/dataset/data_spec.h"
-#include "yggdrasil_decision_forests/dataset/data_spec.pb.h"
 #include "yggdrasil_decision_forests/dataset/vertical_dataset.h"
 #include "yggdrasil_decision_forests/model/abstract_model.h"
 #include "yggdrasil_decision_forests/model/decision_tree/decision_forest_interface.h"
 #include "yggdrasil_decision_forests/model/model_library.h"
 #include "yggdrasil_decision_forests/serving/example_set.h"
 #include "yggdrasil_decision_forests/serving/fast_engine.h"
-#include "yggdrasil_decision_forests/utils/distribution.pb.h"
 #include "yggdrasil_decision_forests/utils/status_macros.h"
 #include "yggdrasil_decision_forests/utils/synchronization_primitives.h"
 
@@ -319,6 +317,12 @@ absl::Status ExtractCategoricalSetInt(const InputTensors& inputs,
   const int end_idx =
       inputs.categorical_set_int_features_row_splits_dim_1(d1_cell + 1);
 
+  if (begin_idx < 0 || end_idx < begin_idx ||
+      end_idx > inputs.categorical_set_int_features_values.size()) {
+    return absl::InvalidArgumentError(
+        "Invalid row splits indices for categorical set features.");
+  }
+
   // Note: The items of the "example_idx"-th example and "col_idx"-th
   // categorical-set feature are "values[begin_idx:end_idx]".
   const int num_items = end_idx - begin_idx;
@@ -427,9 +431,8 @@ class GenericInferenceEngine : public AbstractInferenceEngine {
             if (pred.distribution().counts().size() != 3) {
               return absl::InternalError("Wrong \"distribution\" shape.");
             }
-            const float logit =
-                pred.distribution().counts(2) / pred.distribution().sum();
-            outputs->dense_predictions(example_idx, 1) = logit;
+            const float logit = pred.logits().counts(2);
+            outputs->dense_predictions(example_idx, 0) = logit;
           } else {
             if (outputs->dense_predictions.dimension(1) !=
                 pred.distribution().counts().size() - 1) {
@@ -775,7 +778,7 @@ class FastInferenceEngine : public AbstractInferenceEngine {
       const InputTensors& inputs, const FeatureIndex& feature_index,
       OutputLeavesTensors* outputs,
       AbstractCache* abstract_cache) const override {
-    // Update the vertical dataset with the input tensors.
+    // Update the ExampleSet with the input tensors.
     auto* cache = dynamic_cast<Cache*>(abstract_cache);
     if (cache == nullptr) {
       return absl::InternalError("Unexpected cache type.");
@@ -1367,28 +1370,44 @@ class SimpleMLInferenceOp : public OpKernel {
   //
   // All the input feature are expected to have a first dimension of zero
   // (unused) or equal to the batch size.
-  absl::Status ComputeBatchSize(const InputTensors& input_tensors,
-                                int* batch_size) {
-    int max_size = 0;
-    for (const int size :
-         {input_tensors.numerical_features.dimension(0),
-          input_tensors.boolean_features.dimension(0),
-          input_tensors.categorical_int_features.dimension(0),
-          input_tensors.categorical_set_int_features_row_splits_dim_2.dimension(
-              0) -
-              1}) {
-      if (size > 0) {
-        if (max_size == 0) {
+  absl::StatusOr<int> ComputeBatchSize(const InputTensors& input_tensors,
+                                       const FeatureIndex& feature_index) {
+    int max_size = -1;
+
+    auto check_size = [&](int size, bool is_used,
+                          const char* name) -> absl::Status {
+      if (is_used) {
+        if (max_size == -1) {
           max_size = size;
-        } else if (max_size != size) {
+        } else if (size != max_size) {
           return absl::InvalidArgumentError(absl::StrCat(
-              "The batch size of the input features are inconsistent: ",
-              max_size, " vs ", size, "."));
+              "The batch size of the input features are inconsistent for ",
+              name, ": ", max_size, " vs ", size, "."));
         }
       }
-    }
-    *batch_size = max_size;
-    return absl::OkStatus();
+      return absl::OkStatus();
+    };
+
+    RETURN_IF_ERROR(check_size(input_tensors.numerical_features.dimension(0),
+                               !feature_index.numerical_features().empty(),
+                               "numerical_features"));
+    RETURN_IF_ERROR(check_size(input_tensors.boolean_features.dimension(0),
+                               !feature_index.boolean_features().empty(),
+                               "boolean_features"));
+    RETURN_IF_ERROR(
+        check_size(input_tensors.categorical_int_features.dimension(0),
+                   !feature_index.categorical_int_features().empty(),
+                   "categorical_int_features"));
+
+    int cat_set_size =
+        input_tensors.categorical_set_int_features_row_splits_dim_2.dimension(
+            0) -
+        1;
+    RETURN_IF_ERROR(check_size(
+        cat_set_size, !feature_index.categorical_set_int_features().empty(),
+        "categorical_set_int_features"));
+
+    return max_size == -1 ? 0 : max_size;
   }
 
   // Gets the c++ references on all the input tensor values of the inference op.
@@ -1414,6 +1433,17 @@ class SimpleMLInferenceOp : public OpKernel {
     categorical_set_int_features_row_splits_dim_2_tensor =
         &ctx->input(kInputCategoricalSetIntFeaturesRowSplitsDim2);
 
+    if (numerical_features_tensor->dims() != 2 ||
+        boolean_features_tensor->dims() != 2 ||
+        categorical_int_features_tensor->dims() != 2 ||
+        categorical_set_int_features_values_tensor->dims() != 1 ||
+        categorical_set_int_features_row_splits_dim_1_tensor->dims() != 1 ||
+        categorical_set_int_features_row_splits_dim_2_tensor->dims() != 1) {
+      return absl::InvalidArgumentError(
+          "Input tensors have incorrect rank. Expected matrices for features "
+          "and vectors for categorical sets.");
+    }
+
     auto tensors =
         InputTensors{numerical_features_tensor,
                      boolean_features_tensor,
@@ -1423,7 +1453,8 @@ class SimpleMLInferenceOp : public OpKernel {
                      categorical_set_int_features_row_splits_dim_2_tensor};
 
     // Set the batch size from the tensors.
-    RETURN_IF_ERROR(ComputeBatchSize(tensors, &tensors.batch_size));
+    ASSIGN_OR_RETURN(tensors.batch_size,
+                     ComputeBatchSize(tensors, feature_index));
 
     // Check number of dimensions of inputs.
     // Note: The user cannot impact those if using the wrapper.
