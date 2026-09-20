@@ -44,12 +44,12 @@ TFDType = Any  # TensorFlow DType e.g. tf.float32
 TFTensor = Any  # A TensorFlow Tensor i.e. tensorflow.Tensor
 
 # Mapping between YDF dtype and TF dtypes.
-_YDF_DTYPE_TO_TF_DTYPE: Dict["ds_pb.DType", TFDType] = None
+_YDF_DTYPE_TO_TF_DTYPE: Dict["ds_pb.DType", TFDType] = None  # pyrefly: ignore[bad-assignment]
 
 # Mapping TF dtypes to the TF dtype compatible with tensorflow example.
 # Note that tensorflow example proto only support tf.int64, tf.float32,
 # and tf.string dtypes.
-_TF_DTYPE_TO_TF_EXAMPLE_DTYPE: Dict[TFDType, TFDType] = None
+_TF_DTYPE_TO_TF_EXAMPLE_DTYPE: Dict[TFDType, TFDType] = None  # pyrefly: ignore[bad-assignment]
 
 
 def mapping_ydf_dtype_to_tf_dtype() -> Dict["ds_pb.DType", TFDType]:
@@ -383,7 +383,7 @@ def ydf_model_to_tf_function(  # pytype: disable=name-error
     temp_dir: Optional[str],
     can_be_saved: bool,
     squeeze_binary_classification: bool,
-) -> "tensorflow.Module":  # pylint: disable=g-doc-args
+) -> "tensorflow.Module":  # pylint: disable=g-doc-args  # pyrefly: ignore[unknown-name]
   """Converts a YDF model to a TensorFlow function.
 
   See GenericModel.to_tensorflow_function for the documentation.
@@ -445,7 +445,7 @@ def ydf_model_to_tf_function(  # pytype: disable=name-error
 
     @tf.function
     def __call__(self, features):
-      return self.call(features)
+      return self.call(features)  # pyrefly: ignore[missing-attribute]
 
   callable_module = CallableModule()
 
@@ -459,8 +459,8 @@ def ydf_model_to_tf_function(  # pytype: disable=name-error
     else:
       return dense_predictions
 
-  callable_module.call = call
-  callable_module.op_model = op_model  # Link model resources
+  callable_module.call = call  # pyrefly: ignore[missing-attribute]
+  callable_module.op_model = op_model  # Link model resources  # pyrefly: ignore[missing-attribute]
   return callable_module
 
 
@@ -501,16 +501,38 @@ def tf_feature_dtype_manual(
     return tf_dtype
 
   # DType from feature semantic
-  if column_spec.type == ds_pb.NUMERICAL:
+  if column_spec.type in [
+      ds_pb.ColumnType.NUMERICAL,
+      ds_pb.ColumnType.DISCRETIZED_NUMERICAL,
+  ]:
     return tf.float32
-  elif column_spec.type == ds_pb.CATEGORICAL:
+  elif column_spec.type == ds_pb.ColumnType.CATEGORICAL:
     return tf.string
-  elif column_spec.type == ds_pb.BOOLEAN:
+  elif column_spec.type == ds_pb.ColumnType.BOOLEAN:
     return tf.int64
-  elif column_spec.type == ds_pb.CATEGORICAL_SET:
+  elif column_spec.type == ds_pb.ColumnType.CATEGORICAL_SET:
     return tf.string
   else:
     raise ValueError(f"Unsupported semantic: {column_spec.type}")
+
+
+def _unrolled_sub_feature_names(
+    unstacked: ds_pb.Unstacked,
+    data_spec: ds_pb.DataSpecification,
+) -> Sequence[str]:
+  """Returns the sub-feature names for an unstacked column from data_spec."""
+  if (
+      unstacked.HasField("begin_column_idx")
+      and unstacked.begin_column_idx >= 0
+      and unstacked.begin_column_idx + unstacked.size <= len(data_spec.columns)
+  ):
+    return [
+        data_spec.columns[unstacked.begin_column_idx + dim_idx].name
+        for dim_idx in range(unstacked.size)
+    ]
+  return dataset_io.unrolled_feature_names(
+      unstacked.original_name, unstacked.size
+  )
 
 
 def tensorflow_raw_input_signature(
@@ -529,11 +551,9 @@ def tensorflow_raw_input_signature(
   for unstacked in model_dataspec.unstackeds:
     if unstacked.size == 0:
       raise RuntimeError("Empty unstacked")
-    sub_names = dataset_io.unrolled_feature_names(
-        unstacked.original_name, unstacked.size
-    )
+    sub_names = _unrolled_sub_feature_names(unstacked, model_dataspec)
     # Note: The "input_features" contain unrolled feature names.
-    if sub_names[0] not in input_feature_names_set:
+    if not any(sub_name in input_feature_names_set for sub_name in sub_names):
       continue
 
     tf_dtype = tf_feature_dtype_manual(
@@ -619,11 +639,9 @@ def tensorflow_feature_spec(
   for unstacked in model_dataspec.unstackeds:
     if unstacked.size == 0:
       raise RuntimeError("Empty unstacked")
-    sub_names = dataset_io.unrolled_feature_names(
-        unstacked.original_name, unstacked.size
-    )
+    sub_names = _unrolled_sub_feature_names(unstacked, model_dataspec)
     # Note: The "input_features" contain unrolled feature names.
-    if sub_names[0] not in input_feature_names_set:
+    if not any(sub_name in input_feature_names_set for sub_name in sub_names):
       continue
 
     tf_dtype = tf_feature_dtype_manual(
@@ -723,14 +741,13 @@ def _unroll_dict(
     # Unroll multi-dim features.
     input_features_set = set(input_features)
     for unstacked in data_spec.unstackeds:
-      sub_names = dataset_io.unrolled_feature_names(
-          unstacked.original_name, unstacked.size
-      )
-      if sub_names[0] not in input_features_set:
+      sub_names = _unrolled_sub_feature_names(unstacked, data_spec)
+      if not any(sub_name in input_features_set for sub_name in sub_names):
         continue
       value = src[unstacked.original_name]
       for dim_idx, sub_name in enumerate(sub_names):
-        dst[sub_name] = value[:, dim_idx]
+        if sub_name in input_features_set:
+          dst[sub_name] = value[:, dim_idx]
 
     # Copy single-dim features
     for column in data_spec.columns:
