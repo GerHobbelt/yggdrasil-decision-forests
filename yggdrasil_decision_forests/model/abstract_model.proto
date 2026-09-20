@@ -162,6 +162,9 @@ message HyperparametersOptimizerLogs {
   //  Registered key for the hyperparameter optimizer.
   optional string hyperparameter_optimizer_key = 3;
 
+  // Link to the user interface of the tuner.
+  optional string tuner_link = 6;
+
   // The selected hyperparameters and its score.
   //
   // Note: It is possible that the best hyperparameters are not part of the
@@ -171,14 +174,14 @@ message HyperparametersOptimizerLogs {
 
   message Step {
     // Time, in seconds, relative to the start of the hyper-parameter tuning, of
-    // the consuption of the hyperparameters evaluation.
+    // the evaluation of the hyperparameters.
     optional double evaluation_time = 1;
 
     // Tested hyperparameters.
     optional GenericHyperParameters hyperparameters = 2;
 
     // Score (the higher, the better) of the hyperparameters.
-    // A NaN value indicates that the hyperparameters are unfeasible.
+    // A NaN value indicates that the hyperparameters are infeasible.
     optional float score = 3;
   }
 }

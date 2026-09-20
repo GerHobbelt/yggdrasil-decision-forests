@@ -2092,7 +2092,7 @@ TEST(GradientBoostedTrees, PredefinedHyperParametersRanking) {
   model::proto::TrainingConfig train_config;
   train_config.set_learner(GradientBoostedTreesLearner::kRegisteredName);
   utils::TestPredefinedHyperParametersRankingDataset(train_config, 2,
-                                                     absl::nullopt);
+                                                     std::nullopt);
 }
 
 TEST(GradientBoostedTrees, RankingDeprecatedLoss) {
@@ -2102,7 +2102,7 @@ TEST(GradientBoostedTrees, RankingDeprecatedLoss) {
       train_config.MutableExtension(proto::gradient_boosted_trees_config);
   gbt_config->set_loss(proto::LAMBDA_MART_NDCG5);
   utils::TestPredefinedHyperParametersRankingDataset(train_config, 2,
-                                                     absl::nullopt);
+                                                     std::nullopt);
 }
 
 TEST(GradientBoostedTrees, RankingConfigureNDCG) {
@@ -2115,7 +2115,7 @@ TEST(GradientBoostedTrees, RankingConfigureNDCG) {
   gbt_config->set_num_trees(2);
 
   utils::TestPredefinedHyperParametersRankingDataset(train_config, 2,
-                                                     absl::nullopt);
+                                                     std::nullopt);
   const auto base_ds_path = absl::StrCat(
       "csv:", file::JoinPath(
                   test::DataRootDirectory(),
@@ -2646,7 +2646,7 @@ CustomMetric CreateStaticMetric() {
   CustomMetric metric;
   metric.name = "static_metric";
   metric.evaluation_function =
-      [](absl::Span<const float> predictions, absl::Span<const int32_t> labels,
+      [](absl::Span<const int32_t> labels, absl::Span<const float> predictions,
          absl::Span<const float> weights) { return 42.0f; };
   return metric;
 }
@@ -2654,8 +2654,8 @@ CustomMetric CreateStaticMetric() {
 CustomMetric CreateF1ScoreMetric() {
   CustomMetric metric;
   metric.name = "f1_score";
-  metric.evaluation_function = [](absl::Span<const float> predictions,
-                                  absl::Span<const int32_t> labels,
+  metric.evaluation_function = [](absl::Span<const int32_t> labels,
+                                  absl::Span<const float> predictions,
                                   absl::Span<const float> weights) {
     double tp = 0, fp = 0, fn = 0;
     for (size_t i = 0; i < predictions.size(); ++i) {
@@ -2680,8 +2680,8 @@ CustomMetric CreateF1ScoreMetric() {
 CustomMetric CreateMseMetric() {
   CustomMetric metric;
   metric.name = "mse-custom";
-  metric.evaluation_function = [](absl::Span<const float> predictions,
-                                  absl::Span<const float> labels,
+  metric.evaluation_function = [](absl::Span<const float> labels,
+                                  absl::Span<const float> predictions,
                                   absl::Span<const float> weights) {
     double sum_err = 0;
     for (size_t i = 0; i < predictions.size(); ++i) {
