@@ -29,15 +29,14 @@ from ydf.dataset import dataspec as dataspec_lib
 from ydf.dataset.io import dataset_io as dataset_io_lib
 from ydf.utils import test_utils
 
-# Make "assertEqual" print more details.
-unittest.util._MAX_LENGTH = 10000  # pyrefly: ignore[bad-assignment]
-
 Semantic = dataspec_lib.Semantic
 VocabValue = ds_pb.CategoricalSpec.VocabValue
 Column = dataspec_lib.Column
 
 
 class GenericDatasetTest(parameterized.TestCase):
+  # Make "assertEqual" print more details.
+  maxDiff = 10000
 
   @parameterized.parameters(
       (np.array([1], np.int8), Semantic.NUMERICAL),
@@ -2529,7 +2528,12 @@ class MissingColumnsTest(parameterized.TestCase):
   ):
     data_spec = self.create_data_spec(column_type)
     df = pd.DataFrame({"f1": [1, 2, 3]})
-    with self.assertRaises(ValueError):
+    with self.assertRaisesRegex(
+        ValueError,
+        r"^Missing required column 'f2'\.\n"
+        r"The available unrolled columns are: \['f1'\]\.\n"
+        r"The required unrolled columns are: \['f1', 'f2'\]$",
+    ):
       _ = dataset_lib.create_vertical_dataset(df, data_spec=data_spec)
 
   def test_required_columns_pd_data_spec_empty(
@@ -2563,7 +2567,12 @@ class MissingColumnsTest(parameterized.TestCase):
   ):
     data_spec = self.create_data_spec(column_type)
     df = pd.DataFrame({"f1": [1, 2, 3]})
-    with self.assertRaises(ValueError):
+    with self.assertRaisesRegex(
+        ValueError,
+        r"^Missing required column 'f2'\.\n"
+        r"The available unrolled columns are: \['f1'\]\.\n"
+        r"The required unrolled columns are: \['f2'\]$",
+    ):
       _ = dataset_lib.create_vertical_dataset(
           df, data_spec=data_spec, required_columns=["f2"]
       )

@@ -213,7 +213,7 @@ absl::StatusOr<py::array_t<float>> GenericCCModel::PredictWithFastEngine(
                                   size_t block_size) -> Cache {
       Cache cache;
       cache.batch_of_examples = engine->AllocateExamples(block_size);
-      cache.batch_of_predictions.resize(block_size);
+      cache.batch_of_predictions.resize(block_size * num_prediction_dimensions);
       return cache;
     };
 
@@ -224,6 +224,7 @@ absl::StatusOr<py::array_t<float>> GenericCCModel::PredictWithFastEngine(
       RETURN_IF_ERROR(CopyVerticalDatasetToAbstractExampleSet(
           dataset, begin_item_idx, end_item_idx, engine_features,
           cache->batch_of_examples.get()));
+      // Note: Predict resizes the output vector if needed.
       engine->Predict(*cache->batch_of_examples, effective_batch_size,
                       &cache->batch_of_predictions);
 
@@ -320,6 +321,7 @@ absl::StatusOr<metric::proto::EvaluationResults> GenericCCModel::Evaluate(
     const bool use_slow_engine, const int num_threads) {
   py::gil_scoped_release release;
   auto effective_options = options;
+  effective_options.set_num_threads(num_threads);
   if (weighted && model_->weights().has_value()) {
     ASSIGN_OR_RETURN(*effective_options.mutable_weights(),
                      dataset::GetUnlinkedWeightDefinition(
@@ -333,7 +335,7 @@ absl::StatusOr<metric::proto::EvaluationResults> GenericCCModel::Evaluate(
         group_col_idx == model_->ranking_group_col_idx() &&
         effective_options.task() == model_->task()) {
       // Model default evaluation
-      return model_->Evaluate(dataset, effective_options, &rnd);
+      return model_->EvaluateWithStatus(dataset, effective_options, &rnd);
     } else {
       // Model evaluation with overrides
       return model_->EvaluateOverrideType(dataset, effective_options,
@@ -441,7 +443,7 @@ absl::StatusOr<std::string> GenericCCModel::Describe(
 
 absl::StatusOr<
     absl::flat_hash_map<std::string, model::proto::VariableImportanceSet>>
-GenericCCModel::VariableImportances() const {
+GenericCCModel::VariableImportances() {
   RETURN_IF_ERROR(model_->PrecomputeVariableImportances(
       model_->AvailableVariableImportances()));
   return model_->precomputed_variable_importances();
@@ -463,18 +465,12 @@ absl::StatusOr<BenchmarkInferenceCCResult> GenericCCModel::Benchmark(
 
   // Run engines.
   ASSIGN_OR_RETURN(const auto engine, GetEngine());
-  RETURN_IF_ERROR(
-      utils::BenchmarkFastEngine(options, *engine, *model_, dataset, &results));
-
-  RETURN_IF_ERROR(utils::BenchmarkFastEngineMultiThreaded(
-      options, *engine, *model_, dataset, num_threads, &results));
-
-  if (results.empty()) {
-    return absl::InternalError("No benchmark results.");
-  }
-
-  const auto& single_thread_result = results[0];
-  const auto& multi_thread_result = results[1];
+  ASSIGN_OR_RETURN(
+      const auto single_thread_result,
+      utils::BenchmarkFastEngine(options, *engine, *model_, dataset));
+  ASSIGN_OR_RETURN(const auto multi_thread_result,
+                   utils::BenchmarkFastEngineMultiThreaded(
+                       options, *engine, *model_, dataset, num_threads));
 
   return BenchmarkInferenceCCResult{
       .duration_per_example =
@@ -503,10 +499,10 @@ std::optional<int> GenericCCModel::weight_col_idx() const {
 std::string BenchmarkInferenceCCResult::ToString() const {
   return absl::StrFormat(
       R"BLOCK(Single-thread inference time per example: %.3f us (microseconds)
-Details: %d predictions in %.3f seconds
+Details: %zu predictions in %.3f seconds
 
 Multi-thread inference time per example: %.3f us (microseconds)
-Details: %d predictions in %.3f seconds using %d threads
+Details: %zu predictions in %.3f seconds using %d threads
 
 * Measured with the C++ serving API. See model.to_cpp().)BLOCK",
       duration_per_example * 1000000, num_examples * num_runs,
