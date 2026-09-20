@@ -35,6 +35,7 @@ from ydf.model import generic_model
 from ydf.model.gradient_boosted_trees_model import gradient_boosted_trees_model
 from ydf.utils import test_utils
 
+
 Column = dataspec.Column
 
 
@@ -727,7 +728,7 @@ class CustomLossTest(parameterized.TestCase):
     )
     with self.assertRaisesRegex(
         ValueError,
-        "When using custom losses, learner evaluation cannot be use parallel"
+        "When using custom losses, learner evaluation cannot use parallel"
         " evaluations.",
     ):
       _ = learner_custom_loss.cross_validation(

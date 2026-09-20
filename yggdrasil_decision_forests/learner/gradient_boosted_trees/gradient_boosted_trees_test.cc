@@ -84,6 +84,7 @@ namespace gradient_boosted_trees {
 namespace {
 
 using test::EqualsProto;
+using test::StatusIs;
 using ::testing::_;
 using ::testing::AnyNumber;
 using ::testing::ElementsAre;
@@ -2639,6 +2640,283 @@ TEST_F(GradientBoostedTreesOnSurvivalAnalysisWithLeftTruncation, Base) {
   // TODO: Test the test loss instead of the validation loss.
   CHECK_NEAR(gbt_model->validation_loss(), 0.354653, 0.001);
   // TODO: Test model structure.
+}
+
+CustomMetric CreateStaticMetric() {
+  CustomMetric metric;
+  metric.name = "static_metric";
+  metric.evaluation_function =
+      [](absl::Span<const float> predictions, absl::Span<const int32_t> labels,
+         absl::Span<const float> weights) { return 42.0f; };
+  return metric;
+}
+
+CustomMetric CreateF1ScoreMetric() {
+  CustomMetric metric;
+  metric.name = "f1_score";
+  metric.evaluation_function = [](absl::Span<const float> predictions,
+                                  absl::Span<const int32_t> labels,
+                                  absl::Span<const float> weights) {
+    double tp = 0, fp = 0, fn = 0;
+    for (size_t i = 0; i < predictions.size(); ++i) {
+      bool pred_pos = predictions[i] > 0.0f;
+      bool label_pos = labels[i] == 2;
+      if (pred_pos && label_pos)
+        tp += 1.0;
+      else if (pred_pos && !label_pos)
+        fp += 1.0;
+      else if (!pred_pos && label_pos)
+        fn += 1.0;
+    }
+    if (tp + fp == 0 || tp + fn == 0) return 0.0f;
+    double precision = tp / (tp + fp);
+    double recall = tp / (tp + fn);
+    if (precision + recall == 0) return 0.0f;
+    return static_cast<float>(2.0 * precision * recall / (precision + recall));
+  };
+  return metric;
+}
+
+CustomMetric CreateMseMetric() {
+  CustomMetric metric;
+  metric.name = "mse-custom";
+  metric.evaluation_function = [](absl::Span<const float> predictions,
+                                  absl::Span<const float> labels,
+                                  absl::Span<const float> weights) {
+    double sum_err = 0;
+    for (size_t i = 0; i < predictions.size(); ++i) {
+      double err = predictions[i] - labels[i];
+      sum_err += err * err;
+    }
+    return predictions.empty()
+               ? 0.0f
+               : static_cast<float>(sum_err / predictions.size());
+  };
+  return metric;
+}
+
+TEST_F(GradientBoostedTreesOnAdult, CustomMetricsF1Score) {
+  train_config_.set_task(model::proto::Task::CLASSIFICATION);
+  train_config_.set_label("income");
+  dataset_filename_ = "adult.csv";
+  pass_validation_dataset_ = false;
+
+  auto* gbt_config = train_config_.MutableExtension(
+      gradient_boosted_trees::proto::gradient_boosted_trees_config);
+  gbt_config->set_num_trees(20);
+  gbt_config->set_validation_set_ratio(0.0f);
+
+  PrepareDataset();
+  CHECK_OK(model::GetLearner(train_config_, &learner_, deployment_config_));
+
+  auto* gbt_learner =
+      dynamic_cast<model::gradient_boosted_trees::GradientBoostedTreesLearner*>(
+          learner_.get());
+
+  gbt_learner->SetCustomMetrics({CreateF1ScoreMetric()});
+
+  ASSERT_OK_AND_ASSIGN(model_, gbt_learner->TrainWithStatus(train_dataset_));
+
+  auto* gbt_model = dynamic_cast<GradientBoostedTreesModel*>(model_.get());
+
+  EXPECT_THAT(gbt_model->training_logs().secondary_metric_names(),
+              ::testing::Contains("f1_score"));
+
+  std::vector<model::proto::Prediction> predictions;
+  utils::RandomEngine rnd(1234);
+  gbt_model->Evaluate(train_dataset_, eval_options_, &rnd, &predictions);
+
+  double tp = 0, fp = 0, fn = 0;
+  for (const auto& p : predictions) {
+    bool pred_pos = p.classification().value() == 2;
+    bool label_pos = p.classification().ground_truth() == 2;
+    if (pred_pos && label_pos)
+      tp += 1.0;
+    else if (pred_pos && !label_pos)
+      fp += 1.0;
+    else if (!pred_pos && label_pos)
+      fn += 1.0;
+  }
+  double precision = tp / (tp + fp);
+  double recall = tp / (tp + fn);
+  float expected_f1 =
+      static_cast<float>(2.0 * precision * recall / (precision + recall));
+
+  const auto& last_entry = *gbt_model->training_logs().entries().rbegin();
+  EXPECT_NEAR(last_entry.training_secondary_metrics(1), expected_f1, 1e-4f);
+}
+
+TEST_F(GradientBoostedTreesOnIris, CustomMetricsMultiClass) {
+  train_config_.set_task(model::proto::Task::CLASSIFICATION);
+  train_config_.set_label("class");
+  dataset_filename_ = "iris.csv";
+  pass_validation_dataset_ = false;
+
+  PrepareDataset();
+  CHECK_OK(model::GetLearner(train_config_, &learner_, deployment_config_));
+
+  auto* gbt_learner =
+      dynamic_cast<model::gradient_boosted_trees::GradientBoostedTreesLearner*>(
+          learner_.get());
+
+  gbt_learner->SetCustomMetrics({CreateStaticMetric()});
+
+  ASSERT_OK_AND_ASSIGN(model_, gbt_learner->TrainWithStatus(train_dataset_));
+
+  auto* gbt_model = dynamic_cast<GradientBoostedTreesModel*>(model_.get());
+
+  EXPECT_THAT(gbt_model->training_logs().secondary_metric_names(),
+              ::testing::Contains("static_metric"));
+
+  const auto& last_entry = *gbt_model->training_logs().entries().rbegin();
+  // By design, the custom metric is appended to the list of secondary metrics.
+  // As this is a multi-class classification, it uses by default the
+  // MULTINOMIAL_LOG_LIKELIHOOD loss, which has accuracy as secondary metric.
+  // Thus, the metric at index 1 is the custom metric.
+  EXPECT_EQ(last_entry.training_secondary_metrics(1), 42.0f);
+}
+
+TEST_F(GradientBoostedTreesOnAbalone, CustomMetricsMSE) {
+  train_config_.set_task(model::proto::Task::REGRESSION);
+  train_config_.set_label("Rings");
+  dataset_filename_ = "abalone.csv";
+  pass_validation_dataset_ = false;
+
+  auto* gbt_config = train_config_.MutableExtension(
+      gradient_boosted_trees::proto::gradient_boosted_trees_config);
+  gbt_config->set_validation_set_ratio(0.0f);
+
+  PrepareDataset();
+  CHECK_OK(model::GetLearner(train_config_, &learner_, deployment_config_));
+
+  auto* gbt_learner =
+      dynamic_cast<model::gradient_boosted_trees::GradientBoostedTreesLearner*>(
+          learner_.get());
+
+  gbt_learner->SetCustomMetrics({CreateMseMetric()});
+
+  ASSERT_OK_AND_ASSIGN(model_, gbt_learner->TrainWithStatus(train_dataset_));
+
+  auto* gbt_model = dynamic_cast<GradientBoostedTreesModel*>(model_.get());
+  ASSERT_NE(gbt_model, nullptr);
+
+  EXPECT_THAT(gbt_model->training_logs().secondary_metric_names(),
+              ::testing::Contains("mse-custom"));
+
+  std::vector<model::proto::Prediction> predictions;
+  utils::RandomEngine rnd(1234);
+  gbt_model->Evaluate(train_dataset_, eval_options_, &rnd, &predictions);
+
+  double sum_err = 0;
+  for (const auto& p : predictions) {
+    double err = p.regression().value() - p.regression().ground_truth();
+    sum_err += err * err;
+  }
+  float expected_mse = static_cast<float>(sum_err / predictions.size());
+
+  const auto& last_entry = *gbt_model->training_logs().entries().rbegin();
+  EXPECT_NEAR(last_entry.training_secondary_metrics(1), expected_mse, 1e-4f);
+}
+
+TEST_F(GradientBoostedTreesOnAdult, CustomMetricsTrainAndValidation) {
+  train_config_.set_task(model::proto::Task::CLASSIFICATION);
+  train_config_.set_label("income");
+  dataset_filename_ = "adult.csv";
+  pass_validation_dataset_ = false;
+
+  auto* gbt_config = train_config_.MutableExtension(
+      gradient_boosted_trees::proto::gradient_boosted_trees_config);
+  gbt_config->set_validation_set_ratio(0.2f);
+
+  PrepareDataset();
+  CHECK_OK(model::GetLearner(train_config_, &learner_, deployment_config_));
+
+  auto* gbt_learner =
+      dynamic_cast<model::gradient_boosted_trees::GradientBoostedTreesLearner*>(
+          learner_.get());
+
+  gbt_learner->SetCustomMetrics({CreateStaticMetric()});
+
+  ASSERT_OK_AND_ASSIGN(model_, gbt_learner->TrainWithStatus(train_dataset_));
+
+  auto* gbt_model = dynamic_cast<GradientBoostedTreesModel*>(model_.get());
+  ASSERT_NE(gbt_model, nullptr);
+
+  EXPECT_THAT(gbt_model->training_logs().secondary_metric_names(),
+              ::testing::Contains("static_metric"));
+
+  const auto& last_entry = *gbt_model->training_logs().entries().rbegin();
+  // By design, the custom metric is appended to the list of secondary metrics.
+  // As this is a binary classification, it uses by default the
+  // BINOMIAL_LOG_LIKELIHOOD loss, which has accuracy as secondary metric. Thus,
+  // the metric at index 1 is the custom metric.
+  EXPECT_EQ(last_entry.training_secondary_metrics(1), 42.0f);
+  EXPECT_EQ(last_entry.validation_secondary_metrics(1), 42.0f);
+}
+
+TEST_F(GradientBoostedTreesOnAdult,
+       FailsOnCustomMetricMissingEvalIntForClassification) {
+  train_config_.set_task(model::proto::Task::CLASSIFICATION);
+  train_config_.set_label("income");
+  dataset_filename_ = "adult.csv";
+  pass_validation_dataset_ = false;
+
+  PrepareDataset();
+  CHECK_OK(model::GetLearner(train_config_, &learner_, deployment_config_));
+
+  auto* gbt_learner =
+      dynamic_cast<model::gradient_boosted_trees::GradientBoostedTreesLearner*>(
+          learner_.get());
+
+  gbt_learner->SetCustomMetrics({CreateMseMetric()});
+
+  EXPECT_THAT(
+      gbt_learner->TrainWithStatus(train_dataset_).status(),
+      StatusIs(
+          absl::StatusCode::kInvalidArgument,
+          "Custom metric type not compatible with task=CLASSIFICATION."));
+}
+
+TEST_F(GradientBoostedTreesOnAbalone,
+       FailsOnCustomMetricMissingEvalFloatForRegression) {
+  train_config_.set_task(model::proto::Task::REGRESSION);
+  train_config_.set_label("Rings");
+  dataset_filename_ = "abalone.csv";
+  pass_validation_dataset_ = false;
+
+  PrepareDataset();
+  CHECK_OK(model::GetLearner(train_config_, &learner_, deployment_config_));
+
+  auto* gbt_learner =
+      dynamic_cast<model::gradient_boosted_trees::GradientBoostedTreesLearner*>(
+          learner_.get());
+
+  gbt_learner->SetCustomMetrics({CreateF1ScoreMetric()});
+
+  EXPECT_THAT(gbt_learner->TrainWithStatus(train_dataset_).status(),
+              StatusIs(
+                  absl::StatusCode::kInvalidArgument,
+                  "Custom metric type not compatible with task=REGRESSION."));
+}
+
+TEST_F(GradientBoostedTreesOnSyntheticRanking,
+       FailsOnCustomMetricForTasksOtherThanClassificationAndRegression) {
+  pass_validation_dataset_ = false;
+
+  PrepareDataset();
+  CHECK_OK(model::GetLearner(train_config_, &learner_, deployment_config_));
+
+  auto* gbt_learner =
+      dynamic_cast<model::gradient_boosted_trees::GradientBoostedTreesLearner*>(
+          learner_.get());
+
+  gbt_learner->SetCustomMetrics({CreateF1ScoreMetric()});
+
+  EXPECT_THAT(gbt_learner->TrainWithStatus(train_dataset_).status(),
+              StatusIs(
+                  absl::StatusCode::kInvalidArgument,
+                  "Custom metric are not supported for any task other than "
+                  "CLASSIFICATION or REGRESSION."));
 }
 
 }  // namespace
