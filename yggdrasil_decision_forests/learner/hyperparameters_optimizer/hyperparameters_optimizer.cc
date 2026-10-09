@@ -207,8 +207,24 @@ HyperParameterOptimizerLearner::TrainWithStatusImpl(
     const dataset::VerticalDataset& train_dataset,
     std::optional<std::reference_wrapper<const dataset::VerticalDataset>>
         valid_dataset) const {
+  // The effective configuration is the user configuration + the default value +
+  // the automatic configuration (if enabled) + the copy of the non-specified
+  // training configuration field from the learner to the sub-learner (e.g. copy
+  // of the label name).
+  model::proto::TrainingConfig effective_config;
+  model::proto::TrainingConfigLinking config_link;
+  RETURN_IF_ERROR(GetEffectiveConfiguration(train_dataset.data_spec(),
+                                            &effective_config, &config_link));
+  const proto::HyperParametersOptimizerLearnerTrainingConfig& spe_config =
+      effective_config.GetExtension(proto::hyperparameters_optimizer_config);
+
   if (deployment().execution_case() ==
       model::proto::DeploymentConfig::ExecutionCase::kDistribute) {
+    if (spe_config.evaluation().has_cross_validation()) {
+      return absl::InvalidArgumentError(
+          "The cross-validation evaluation of the hyper-parameter candidates "
+          "is not supported with distributed training");
+    }
     // Export the dataset to file and run the training on file.
     return TrainFromFileOnMemoryDataset(train_dataset, valid_dataset);
   }
@@ -221,17 +237,6 @@ HyperParameterOptimizerLearner::TrainWithStatusImpl(
         "The HyperParameterOptimizerLearner only support local or distributed "
         "deployment configs.");
   }
-
-  // The effective configuration is the user configuration + the default value +
-  // the automatic configuration (if enabled) + the copy of the non-specified
-  // training configuration field from the learner to the sub-learner (e.g. copy
-  // of the label name).
-  model::proto::TrainingConfig effective_config;
-  model::proto::TrainingConfigLinking config_link;
-  RETURN_IF_ERROR(GetEffectiveConfiguration(train_dataset.data_spec(),
-                                            &effective_config, &config_link));
-  const proto::HyperParametersOptimizerLearnerTrainingConfig& spe_config =
-      effective_config.GetExtension(proto::hyperparameters_optimizer_config);
 
   // Initialize the learner with the base hyperparameters.
   ASSIGN_OR_RETURN(auto base_learner,
@@ -247,7 +252,7 @@ HyperParameterOptimizerLearner::TrainWithStatusImpl(
   if (search_space.fields().empty()) {
     return absl::InvalidArgumentError("The search space is empty.");
   }
-  LOG(INFO) << "Hyperparameter search space:\n" << search_space.DebugString();
+  LOG(INFO) << "Hyperparameter search space:\n" << search_space;
 
   // Select the best hyperparameters.
   model::proto::HyperparametersOptimizerLogs logs;
@@ -256,9 +261,7 @@ HyperParameterOptimizerLearner::TrainWithStatusImpl(
                    SearchBestHyperparameterInProcess(
                        spe_config, config_link, search_space_spec, search_space,
                        train_dataset, valid_dataset, &best_model, &logs));
-  LOG(INFO) << "Best hyperparameters:\n" << best_params.DebugString();
-
-  // TODO: Record the logs.
+  LOG(INFO) << "Best hyperparameters:\n" << best_params;
 
   if (spe_config.retrain_final_model()) {
     // Train a model on the entire train dataset using the best hyperparameters.
@@ -345,6 +348,12 @@ HyperParameterOptimizerLearner::TrainWithStatusImpl(
   const proto::HyperParametersOptimizerLearnerTrainingConfig& spe_config =
       effective_config.GetExtension(proto::hyperparameters_optimizer_config);
 
+  if (spe_config.evaluation().has_cross_validation()) {
+    return absl::InvalidArgumentError(
+        "The cross-validation evaluation of the hyper-parameter candidates "
+        "is not supported with distributed training");
+  }
+
   // Initialize the remote workers.
   ASSIGN_OR_RETURN(auto manager, CreateDistributeManager(spe_config));
 
@@ -362,7 +371,7 @@ HyperParameterOptimizerLearner::TrainWithStatusImpl(
   if (search_space.fields().empty()) {
     return absl::InvalidArgumentError("The search space is empty.");
   }
-  LOG(INFO) << "Hyperparameter search space:\n" << search_space.DebugString();
+  LOG(INFO) << "Hyperparameter search space:\n" << search_space;
 
   // Select the best hyperparameters.
   model::proto::HyperparametersOptimizerLogs logs;
@@ -372,7 +381,7 @@ HyperParameterOptimizerLearner::TrainWithStatusImpl(
       SearchBestHyperparameterDistributed(
           spe_config, config_link, search_space_spec, search_space, typed_path,
           data_spec, typed_valid_path, &best_model, manager.get(), &logs));
-  LOG(INFO) << "Best hyperparameters:\n" << best_params.DebugString();
+  LOG(INFO) << "Best hyperparameters:\n" << best_params;
 
   // TODO: Record the logs.
 
@@ -652,7 +661,8 @@ HyperParameterOptimizerLearner::SearchBestHyperparameterInProcess(
 
   LOG(INFO) << "Start local tuner with "
             << spe_config.optimizer().parallel_trials()
-            << " parallel trial(s), each with " << deployment().num_threads()
+            << " parallel trial(s), each with "
+            << spe_config.base_learner_deployment().num_threads()
             << " thread(s)";
   async_evaluator.StartWorkers();
 
@@ -822,7 +832,12 @@ absl::StatusOr<double> HyperParameterOptimizerLearner::EvaluateCandidateLocally(
                                        *base_learner, train_dataset,
                                        fold_generator, evaluation_options,
                                        spe_config.base_learner_deployment()));
+      break;
     }
+    default:
+      return absl::InvalidArgumentError(absl::StrCat(
+          "Unsupported evaluation source: ",
+          static_cast<int>(spe_config.evaluation().source_case())));
   }
 
   ASSIGN_OR_RETURN(const auto score, EvaluationToScore(spe_config, evaluation));
