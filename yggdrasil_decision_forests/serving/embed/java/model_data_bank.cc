@@ -174,6 +174,10 @@ ModelDataBank::ModelDataBank(
     leaf_values.emplace(
         NodeDataArray{.java_name = "leafValues", .java_type = "float"});
   }
+  if (internal_options.calibrate) {
+    cal_deltas.emplace(
+        NodeDataArray{.java_name = "calDeltas", .java_type = "float"});
+  }
 }
 
 absl::StatusOr<size_t> ModelDataBank::GetObliqueFeaturesSize() const {
@@ -259,6 +263,15 @@ absl::Status ModelDataBank::AddRootDelta(int64_t root_delta) {
   return absl::OkStatus();
 }
 
+absl::Status ModelDataBank::AddCalDeltas(
+    const std::vector<float>& new_cal_deltas) {
+  STATUS_CHECK(cal_deltas.has_value());
+  for (const float val : new_cal_deltas) {
+    cal_deltas->data.push_back(val);
+  }
+  return absl::OkStatus();
+}
+
 absl::Status ModelDataBank::AddConditionTypes(
     const std::vector<uint8_t>& new_condition_types) {
   if (condition_types.has_value()) {
@@ -281,7 +294,7 @@ std::vector<const std::optional<NodeDataArray>*>
 ModelDataBank::GetOrderedNodeDataArrays() const {
   return {&node_pos,        &node_val,         &node_feat,   &node_thr,
           &node_cat,        &node_obl,         &root_deltas, &condition_types,
-          &oblique_weights, &oblique_features, &leaf_values};
+          &oblique_weights, &oblique_features, &leaf_values, &cal_deltas};
 }
 
 absl::StatusOr<std::string> ModelDataBank::GenerateJavaCode(
