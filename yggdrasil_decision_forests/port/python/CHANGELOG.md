@@ -1,11 +1,19 @@
 # Changelog
 
-## API Changes
+## Head
+
+### API Changes
 
 -   Removed the `may_trigger_gc` parameter of the losses. Losses no longer
     trigger the Python GC.
 
-## Head
+### Fix
+
+### Features
+
+-   Support PyArrow Tables and RecordBatches as in-memory datasets.
+
+### Fix
 
 -   Refactored C++ to Python custom loss and metric evaluation to perform safe
     memory copies instead of zero-copy array sharing. This simplifies memory
