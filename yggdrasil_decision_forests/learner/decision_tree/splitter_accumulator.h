@@ -46,6 +46,7 @@
 
 #include "absl/base/attributes.h"
 #include "absl/base/optimization.h"
+#include "absl/log/log.h"
 #include "absl/types/span.h"
 #include "yggdrasil_decision_forests/dataset/data_spec.h"
 #include "yggdrasil_decision_forests/dataset/types.h"
@@ -55,6 +56,7 @@
 #include "yggdrasil_decision_forests/model/decision_tree/decision_tree.pb.h"
 #include "yggdrasil_decision_forests/utils/distribution.h"
 #include "yggdrasil_decision_forests/utils/logging.h"
+#include "yggdrasil_decision_forests/utils/math.h"
 
 namespace yggdrasil_decision_forests {
 namespace model {
@@ -96,11 +98,12 @@ struct FloatGradientHessian {
   [[no_unique_address]] std::conditional_t<weighted, float, Empty> weight;
 };
 
+// Accumulation in double; float accumulation drifts too much.
 template <bool weighted>
-struct FloatSumGradientHessian {
-  float sum_gradient;
-  float sum_hessian;
-  [[no_unique_address]] std::conditional_t<weighted, float, Empty> sum_weight;
+struct DoubleSumGradientHessian {
+  double sum_gradient;
+  double sum_hessian;
+  [[no_unique_address]] std::conditional_t<weighted, double, Empty> sum_weight;
 };
 
 template <bool weighted>
@@ -214,7 +217,7 @@ struct FeatureNumericalBucket {
     void SetConditionFinalFromThresholds(
         const float threshold_1, const float threshold_2,
         proto::NodeCondition* condition) const {
-      const float threshold = MidThreshold(threshold_1, threshold_2);
+      const float threshold = utils::MidThreshold(threshold_1, threshold_2);
       condition->mutable_condition()->mutable_higher_condition()->set_threshold(
           threshold);
       condition->set_na_value(na_replacement_ >= threshold);
@@ -1710,7 +1713,7 @@ struct LabelHessianNumericalBucket {
   float priority;
 
   using SumGradientHessianAndMaybeWeights =
-      internal::FloatSumGradientHessian<weighted>;
+      internal::DoubleSumGradientHessian<weighted>;
   SumGradientHessianAndMaybeWeights content;
   int64_t count;
 
@@ -1719,7 +1722,7 @@ struct LabelHessianNumericalBucket {
       acc->Add(content.sum_gradient, content.sum_hessian, content.sum_weight);
     } else {
       acc->Add(content.sum_gradient, content.sum_hessian,
-               static_cast<float>(count));
+               static_cast<double>(count));
     }
   }
 
@@ -1728,7 +1731,7 @@ struct LabelHessianNumericalBucket {
       acc->Sub(content.sum_gradient, content.sum_hessian, content.sum_weight);
     } else {
       acc->Sub(content.sum_gradient, content.sum_hessian,
-               static_cast<float>(count));
+               static_cast<double>(count));
     }
   }
 
@@ -1782,6 +1785,10 @@ struct LabelHessianNumericalBucket {
 
     bool IsValidSplit(const LabelHessianNumericalScoreAccumulator& neg,
                       const LabelHessianNumericalScoreAccumulator& pos) const {
+      if (neg.sum_hessian <= 0 || pos.sum_hessian <= 0) {
+        LOG_EVERY_POW_2(INFO) << "Rejected split with negative hessian";
+        return false;
+      }
       if (min_sum_hessian_in_leaf_ > 0 &&
           (neg.sum_hessian < min_sum_hessian_in_leaf_ ||
            pos.sum_hessian < min_sum_hessian_in_leaf_)) {
